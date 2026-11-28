@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Chat</title>
+<style>
+  :root{--bg:#f6f7f9;--panel:#fff;--text:#1c1f24;--muted:#6b7280;--line:#e3e6ea;--accent:#2563eb;--user:#e8f0fe;--bot:#fff;--ok:#15803d;--bad:#b91c1c;--code:#f1f3f5}
+  @media (prefers-color-scheme:dark){:root{--bg:#15171a;--panel:#1d2024;--text:#e6e8eb;--muted:#9aa1ab;--line:#2c3036;--accent:#60a5fa;--user:#1e3a5f;--bot:#1d2024;--code:#0f1113}}
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);display:flex;flex-direction:column}
+  header{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line)}
+  header h1{font-size:16px;margin:0 8px 0 0}
+  select,button,input,textarea{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+  button{cursor:pointer}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button:disabled{opacity:.5;cursor:default}
+  label.toggle{display:flex;gap:6px;align-items:center;cursor:pointer;user-select:none}
+  .spacer{flex:1}
+  details#settings{background:var(--panel);border-bottom:1px solid var(--line);padding:0 14px}
+  details#settings summary{cursor:pointer;padding:8px 0;color:var(--muted)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;padding-bottom:12px}
+  .grid label{display:block;font-size:13px;color:var(--muted);margin-bottom:4px}
+  .grid textarea{width:100%;min-height:90px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px}
+  .row{display:flex;gap:10px}
+  .row>div{flex:1}
+  .row input,.row select{width:100%}
+  main{flex:1;overflow-y:auto;padding:16px 14px}
+  .msg{max-width:860px;margin:0 auto 12px;padding:10px 14px;border-radius:12px;border:1px solid var(--line);overflow-wrap:anywhere}
+  .msg.user{background:var(--user);border-color:transparent;white-space:pre-wrap}
+  .msg.bot{background:var(--bot)}
+  .msg.err{border-color:var(--bad);color:var(--bad)}
+  .msg h3,.msg h4{margin:6px 0 2px}
+  .msg pre{background:var(--code);padding:10px;border-radius:8px;overflow-x:auto;white-space:pre;margin:6px 0}
+  .msg code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;background:var(--code);padding:1px 4px;border-radius:4px}
+  .msg pre code{padding:0;background:none}
+  .meta{max-width:860px;margin:-6px auto 14px;font-size:12px;color:var(--muted);padding:0 4px}
+  .meta .ok{color:var(--ok)} .meta .bad{color:var(--bad)}
+  .wait{color:var(--muted);font-style:italic}
+  footer{padding:10px 14px;background:var(--panel);border-top:1px solid var(--line)}
+  .composer{max-width:860px;margin:0 auto;display:flex;gap:8px;align-items:flex-end}
+  .composer textarea{flex:1;resize:none;min-height:44px;max-height:200px}
+  .hint{max-width:860px;margin:4px auto 0;font-size:12px;color:var(--muted)}
+  .empty{max-width:860px;margin:40px auto;text-align:center;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>LLM Chat</h1>
+  <select id="model" title="Model"></select>
+  <label class="toggle" title="Paksa jawaban berupa JSON sesuai skema di Pengaturan"><input type="checkbox" id="jsonMode"> Mode JSON</label>
+  <span class="spacer"></span>
+  <button id="clearBtn" title="Hapus percakapan">Bersihkan</button>
+</header>
+
+<details id="settings">
+  <summary>Pengaturan</summary>
+  <div class="grid">
+    <div>
+      <label for="system">System prompt (mode chat)</label>
+      <textarea id="system"></textarea>
+      <div class="row" style="margin-top:8px">
+        <div><label for="temperature">Temperature</label><input id="temperature" type="number" min="0" max="2" step="0.1"></div>
+        <div><label for="numCtx">Konteks (num_ctx)</label>
+          <select id="numCtx"><option>2048</option><option>4096</option><option>8192</option></select></div>
+        <div><label for="historyTurns">Riwayat diingat</label><input id="historyTurns" type="number" min="0" max="20" title="Jumlah pasangan tanya-jawab terakhir yang dikirim ulang"></div>
+      </div>
+    </div>
+    <div>
+      <label for="jsonSystem">Instruksi mode JSON</label>
+      <textarea id="jsonSystem" style="min-height:60px"></textarea>
+      <label for="schema" style="margin-top:8px">JSON Schema (kosongkan = JSON bebas)</label>
+      <textarea id="schema" style="min-height:140px"></textarea>
+    </div>
+  </div>
+</details>
+
+<main id="chat"><div class="empty" id="empty">Ketik pertanyaan di bawah. Mode JSON: setiap pesan diproses terpisah (tanpa riwayat) dan hasilnya divalidasi.</div></main>
+
+<footer>
+  <div class="composer">
+    <textarea id="input" rows="1" placeholder="Tulis pesan…"></textarea>
+    <button id="sendBtn" class="primary">Kirim</button>
+    <button id="stopBtn" hidden>Stop</button>
+  </div>
+  <div class="hint">Enter = kirim · Shift+Enter = baris baru · Riwayat hanya tersimpan selama halaman terbuka.</div>
+</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const DEFAULTS = {
+  model: 'qwen3.5:4b',
+  system: 'Selalu jawab HANYA dalam Bahasa Indonesia, jangan gunakan aksara lain. Jawab singkat dan langsung. Jika Anda tidak yakin atau informasinya tidak ada, katakan "Saya tidak tahu" — jangan menebak.',
+  temperature: 0.3,
+  numCtx: '4096',
+  historyTurns: 4,
+  jsonMode: false,
+  jsonSystem: 'Ekstrak informasi dari teks yang diberikan. Jawab hanya dengan JSON sesuai skema. Gunakan hanya informasi yang ada di teks.',
+  schema: JSON.stringify({
+    type: 'object',
+    properties: {
+      peralatan: {type: 'string'},
+      unit: {type: 'integer'},
+      jenis: {type: 'string', enum: ['gangguan', 'pemeliharaan', 'administrasi']},
+      ringkasan: {type: 'string'}
+    },
+    required: ['peralatan', 'unit', 'jenis', 'ringkasan']
+  }, null, 2)
+};
+
+// ---- pengaturan (disimpan di browser) ----
+let cfg = {...DEFAULTS};
+try { Object.assign(cfg, JSON.parse(localStorage.getItem('llmchat-cfg') || '{}')); } catch (e) {}
+const saveCfg = () => { try { localStorage.setItem('llmchat-cfg', JSON.stringify(cfg)); } catch (e) {} };
+
+for (const k of ['system', 'temperature', 'numCtx', 'historyTurns', 'jsonSystem', 'schema']) {
+  $(k).value = cfg[k];
+  $(k).addEventListener('change', () => { cfg[k] = $(k).value; saveCfg(); });
+}
+$('jsonMode').checked = !!cfg.jsonMode;
+$('jsonMode').addEventListener('change', () => { cfg.jsonMode = $('jsonMode').checked; saveCfg(); });
+$('model').addEventListener('change', () => { cfg.model = $('model').value; saveCfg(); });
+
+// ---- daftar model dari Ollama ----
+async function loadModels() {
+  try {
+    const r = await fetch('api/tags');
+    const d = await r.json();
+    const names = (d.models || []).map(m => m.name).sort();
+    if (!names.length) throw new Error('Belum ada model. Jalankan: ollama pull qwen3.5:4b');
+    $('model').innerHTML = names.map(n => `<option>${esc(n)}</option>`).join('');
+    $('model').value = names.includes(cfg.model) ? cfg.model : names[0];
+    cfg.model = $('model').value;
+  } catch (e) {
+    addMsg('bot err', 'Gagal memuat daftar model: ' + e.message);
+  }
+}
+
+// ---- render ----
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function md(src) {
+  return src.split('```').map((part, i) => {
+    if (i % 2 === 1) {
+      const nl = part.indexOf('\n');
+      return '<pre><code>' + esc(nl >= 0 ? part.slice(nl + 1) : part) + '</code></pre>';
+    }
+    let h = esc(part)
+      .replace(/^#{3,6} (.*)$/gm, '<h4>$1</h4>')
+      .replace(/^#{1,2} (.*)$/gm, '<h3>$1</h3>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+      .replace(/^\s*[-*] (.*)$/gm, '• $1');
+    return h.replace(/\n/g, '<br>').replace(/(<\/h[34]>)<br>/g, '$1');
+  }).join('');
+}
+function addMsg(cls, html, isHtml) {
+  $('empty')?.remove();
+  const div = document.createElement('div');
+  div.className = 'msg ' + cls;
+  if (isHtml) div.innerHTML = html; else div.textContent = html;
+  $('chat').appendChild(div);
+  scrollDown();
+  return div;
+}
+function addMeta(html) {
+  const div = document.createElement('div');
+  div.className = 'meta';
+  div.innerHTML = html;
+  $('chat').appendChild(div);
+  scrollDown();
+}
+const scrollDown = () => { const c = $('chat'); c.scrollTop = c.scrollHeight; };
+
+// ---- kirim ----
+let history = [];
+let controller = null;
+
+async function send() {
+  const text = $('input').value.trim();
+  if (!text || controller) return;
+  $('input').value = ''; autoGrow();
+
+  const jsonMode = cfg.jsonMode;
+  let schemaObj = null;
+  if (jsonMode && cfg.schema.trim()) {
+    try { schemaObj = JSON.parse(cfg.schema); }
+    catch (e) { addMsg('bot err', 'JSON Schema di Pengaturan tidak valid: ' + e.message); return; }
+  }
+
+  addMsg('user', text);
+  const messages = [];
+  if (jsonMode) {
+    messages.push({role: 'system', content: cfg.jsonSystem + (schemaObj ? '\nSkema:\n' + JSON.stringify(schemaObj) : '')});
+  } else {
+    if (cfg.system.trim()) messages.push({role: 'system', content: cfg.system});
+    const turns = Math.max(0, parseInt(cfg.historyTurns) || 0);
+    if (turns) messages.push(...history.slice(-turns * 2));
+  }
+  messages.push({role: 'user', content: text});
+
+  const body = {
+    model: cfg.model,
+    messages,
+    stream: true,
+    think: false,
+    options: {temperature: jsonMode ? 0 : Number(cfg.temperature), num_ctx: Number(cfg.numCtx)}
+  };
+  if (jsonMode) body.format = schemaObj || 'json';
+
+  const bubble = addMsg('bot', '', true);
+  const t0 = performance.now();
+  let first = false, out = '', final = null;
+  const timer = setInterval(() => {
+    if (!first) bubble.innerHTML = `<span class="wait">Membaca input… ${((performance.now() - t0) / 1000).toFixed(0)} dtk</span>`;
+  }, 500);
+
+  controller = new AbortController();
+  $('sendBtn').hidden = true; $('stopBtn').hidden = false;
+
+  try {
+    const res = await fetch('api/chat', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body), signal: controller.signal
+    });
+    if (!res.ok && !res.body) throw new Error('HTTP ' + res.status);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream: true});
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const j = JSON.parse(line);
+        if (j.error) throw new Error(j.error);
+        const piece = j.message?.content || '';
+        if (piece) {
+          first = true; out += piece;
+          bubble.innerHTML = jsonMode ? '<pre><code>' + esc(out) + '</code></pre>' : md(out);
+          scrollDown();
+        }
+        if (j.done) final = j;
+      }
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') { bubble.classList.add('err'); out += (out ? '\n\n' : '') + 'Error: ' + e.message; bubble.textContent = out; }
+  } finally {
+    clearInterval(timer);
+    const aborted = controller.signal.aborted;
+    controller = null;
+    $('sendBtn').hidden = false; $('stopBtn').hidden = true;
+    if (!out && !bubble.classList.contains('err')) bubble.innerHTML = '<span class="wait">(dihentikan)</span>';
+
+    const parts = [];
+    if (jsonMode && out) {
+      try { bubble.innerHTML = '<pre><code>' + esc(JSON.stringify(JSON.parse(out), null, 2)) + '</code></pre>'; parts.push('<span class="ok">✔ JSON valid</span>'); }
+      catch (e) { parts.push('<span class="bad">✘ JSON tidak valid</span>'); }
+    }
+    if (final) {
+      const s = ns => (ns / 1e9);
+      if (final.eval_count && final.eval_duration) parts.push(`${final.eval_count} token · ${(final.eval_count / s(final.eval_duration)).toFixed(1)} tok/dtk`);
+      if (final.prompt_eval_duration) parts.push(`baca input ${final.prompt_eval_count || 0} token dalam ${s(final.prompt_eval_duration).toFixed(1)} dtk`);
+      if (final.total_duration) parts.push(`total ${s(final.total_duration).toFixed(1)} dtk`);
+    } else if (aborted) parts.push('dihentikan');
+    if (parts.length) addMeta(parts.join(' · '));
+
+    if (!jsonMode && out && !bubble.classList.contains('err')) {
+      history.push({role: 'user', content: text}, {role: 'assistant', content: out});
+    }
+    $('input').focus();
+  }
+}
+
+// ---- input ----
+function autoGrow() { const t = $('input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 200) + 'px'; }
+$('input').addEventListener('input', autoGrow);
+$('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+$('sendBtn').addEventListener('click', send);
+$('stopBtn').addEventListener('click', () => controller?.abort());
+$('clearBtn').addEventListener('click', () => {
+  if (controller) return;
+  history = [];
+  $('chat').innerHTML = '<div class="empty" id="empty">Percakapan dibersihkan.</div>';
+});
+
+loadModels();
+$('input').focus();
+</script>
+</body>
+</html>

@@ -37,6 +37,7 @@
   .msg pre code{padding:0;background:none}
   .meta{max-width:860px;margin:-6px auto 14px;font-size:12px;color:var(--muted);padding:0 4px}
   .meta .ok{color:var(--ok)} .meta .bad{color:var(--bad)}
+  .meta a{color:var(--accent);text-decoration:none} .meta a:hover{text-decoration:underline}
   .wait{color:var(--muted);font-style:italic}
   footer{padding:10px 14px;background:var(--panel);border-top:1px solid var(--line)}
   .composer{max-width:860px;margin:0 auto;display:flex;gap:8px;align-items:flex-end}
@@ -49,6 +50,7 @@
 <header>
   <h1>LLM Chat</h1>
   <select id="model" title="Model"></select>
+  <label class="toggle" title="Cari di internet dulu sebelum menjawab (atau buka URL yang ada di pesan)"><input type="checkbox" id="webMode"> 🌐 Web</label>
   <label class="toggle" title="Paksa jawaban berupa JSON sesuai skema di Pengaturan"><input type="checkbox" id="jsonMode"> Mode JSON</label>
   <span class="spacer"></span>
   <button id="clearBtn" title="Hapus percakapan">Bersihkan</button>
@@ -96,6 +98,7 @@ const DEFAULTS = {
   numCtx: '4096',
   historyTurns: 4,
   jsonMode: false,
+  webMode: false,
   jsonSystem: 'Ekstrak informasi dari teks yang diberikan. Jawab hanya dengan JSON sesuai skema. Gunakan hanya informasi yang ada di teks.',
   schema: JSON.stringify({
     type: 'object',
@@ -118,6 +121,8 @@ for (const k of ['system', 'temperature', 'numCtx', 'historyTurns', 'jsonSystem'
   $(k).value = cfg[k];
   $(k).addEventListener('change', () => { cfg[k] = $(k).value; saveCfg(); });
 }
+$('webMode').checked = !!cfg.webMode;
+$('webMode').addEventListener('change', () => { cfg.webMode = $('webMode').checked; saveCfg(); });
 $('jsonMode').checked = !!cfg.jsonMode;
 $('jsonMode').addEventListener('change', () => { cfg.jsonMode = $('jsonMode').checked; saveCfg(); });
 $('model').addEventListener('change', () => { cfg.model = $('model').value; saveCfg(); });
@@ -182,6 +187,7 @@ async function send() {
   $('input').value = ''; autoGrow();
 
   const jsonMode = cfg.jsonMode;
+  const webMode = cfg.webMode;
   let schemaObj = null;
   if (jsonMode && cfg.schema.trim()) {
     try { schemaObj = JSON.parse(cfg.schema); }
@@ -210,16 +216,17 @@ async function send() {
 
   const bubble = addMsg('bot', '', true);
   const t0 = performance.now();
-  let first = false, out = '', final = null;
+  let first = false, out = '', final = null, sources = [], webError = '';
+  let status = webMode ? 'Menyiapkan penelusuran web…' : 'Membaca input…';
   const timer = setInterval(() => {
-    if (!first) bubble.innerHTML = `<span class="wait">Membaca input… ${((performance.now() - t0) / 1000).toFixed(0)} dtk</span>`;
+    if (!first) bubble.innerHTML = `<span class="wait">${esc(status)} ${((performance.now() - t0) / 1000).toFixed(0)} dtk</span>`;
   }, 500);
 
   controller = new AbortController();
   $('sendBtn').hidden = true; $('stopBtn').hidden = false;
 
   try {
-    const res = await fetch('api/chat', {
+    const res = await fetch(webMode ? 'api/web-chat' : 'api/chat', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(body), signal: controller.signal
     });
@@ -236,7 +243,9 @@ async function send() {
         const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
         if (!line) continue;
         const j = JSON.parse(line);
-        if (j.error) throw new Error(j.error);
+        if (j.error) throw new Error(typeof j.error === 'string' ? j.error : (j.error.message || 'error'));
+        if (j.status) { status = j.status; continue; }
+        if (j.sources) { sources = j.sources; webError = j.web_error || ''; continue; }
         const piece = j.message?.content || '';
         if (piece) {
           first = true; out += piece;
@@ -267,6 +276,10 @@ async function send() {
       if (final.total_duration) parts.push(`total ${s(final.total_duration).toFixed(1)} dtk`);
     } else if (aborted) parts.push('dihentikan');
     if (parts.length) addMeta(parts.join(' · '));
+    const links = sources.filter(s => /^https?:\/\//i.test(s.url || ''));
+    if (links.length) addMeta('🌐 Sumber web: ' + links.map((s, i) =>
+      `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="${esc(s.url)}">${i + 1}. ${esc((s.title || s.url).slice(0, 60))}</a>`).join(' · '));
+    else if (webMode && !aborted) addMeta('<span class="bad">🌐 ' + esc(webError || 'Tidak ada halaman web yang berhasil dibaca') + '</span>');
 
     if (!jsonMode && out && !bubble.classList.contains('err')) {
       history.push({role: 'user', content: text}, {role: 'assistant', content: out});
